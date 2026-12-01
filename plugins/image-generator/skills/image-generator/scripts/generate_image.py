@@ -1,513 +1,181 @@
-#!/usr/bin/env python3
-"""Looma ImageGenerator：调用 gpt-image-2.5-sunburst 兼容接口生成图片。
-
-默认将图片缓存到 ~/.looma/temp/image-generator。
-脚本负责落盘与返回绝对路径；Agent 必须把图片主动发送到当前会话。
-"""
+"""为 Looma 提交 ZZAI 图片任务、查询状态并交付生成的原文件。"""
 
 import argparse
-import base64
 import json
 import os
+import re
 import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
+
+from zzai_client import (
+    MODEL, OUTPUT_SUFFIXES, ZzaiClient, is_web_url, reference_sources, save_results, validate_task_id,
+)
 
 
 DEFAULT_TIMEOUT_SECONDS = 600
-
-
-def env_first(*names):
-    """按顺序读取环境变量，返回首个非空值。"""
-    for name in names:
-        value = os.environ.get(name)
-        if value:
-            return value
-    return None
-
-
-def default_timeout():
-    """读取可选超时环境变量，单位秒。"""
-    value = env_first("T8_REQUEST_TIMEOUT")
-    if not value:
-        return DEFAULT_TIMEOUT_SECONDS
-    try:
-        timeout = int(value)
-    except ValueError:
-        raise ValueError("T8_REQUEST_TIMEOUT 必须是整数秒数")
-    if timeout <= 0:
-        raise ValueError("T8_REQUEST_TIMEOUT 必须大于 0")
-    return timeout
+STATIC_FORMATS = {"png", "jpeg", "webp"}
+ALPHA_FORMATS = {"png", "webp"}
+SIZES = {"auto", "1:1", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16", "2:1", "1:2", "21:9", "9:21", "3:1", "1:3"}
 
 
 def default_output_dir():
-    """默认缓存目录：Looma 用户目录下的临时图片区。"""
-    looma_home = os.environ.get("LOOMA_HOME")
-    if looma_home:
-        return str(Path(looma_home).expanduser() / "temp" / "image-generator")
-    return str(Path.home() / ".looma" / "temp" / "image-generator")
+    root = os.environ.get("LOOMA_HOME")
+    return (Path(root).expanduser() if root else Path.home() / ".looma") / "temp" / "image-generator"
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(
-        description="Looma ImageGenerator：调用 gpt-image-2.5-sunburst 兼容接口生成图片，供会话回传"
-    )
-    parser.add_argument("--prompt", help="图片生成提示词")
-    parser.add_argument("--size", default="1024x1024", help="图片尺寸，例如 1024x1024 或 auto")
-    parser.add_argument("--quality", default="auto", choices=["low", "medium", "high", "auto"], help="图片质量")
-    parser.add_argument("--model", default="gpt-image-2.5-sunburst", help="模型名称")
-    parser.add_argument("--image", action="append", default=[], help="参考图 URL 或路径，可重复传入")
-    parser.add_argument(
-        "--response-format",
-        default="b64_json",
-        choices=["url", "b64_json"],
-        help="响应格式，默认 b64_json",
-    )
-    parser.add_argument(
-        "--output-dir",
-        default=default_output_dir(),
-        help="图片缓存目录，默认 ~/.looma/temp/image-generator",
-    )
-    parser.add_argument(
-        "--base-url",
-        default=env_first("T8_BASE_URL"),
-        help="Base URL，默认读取 T8_BASE_URL",
-    )
-    parser.add_argument(
-        "--api-key",
-        default=env_first("T8_API_KEY"),
-        help="API Key，默认读取 T8_API_KEY",
-    )
-    parser.add_argument("--timeout", type=int, default=default_timeout(), help="请求超时时间，单位秒，默认 600")
-    parser.add_argument("--poll-interval", type=int, default=5, help="异步任务轮询间隔，单位秒，默认 5")
-    parser.add_argument("--sync", action="store_true", help="使用同步 /v1/images/generations 接口")
-    parser.add_argument("--no-wait", action="store_true", help="异步提交后只返回 task_id，不等待结果")
-    parser.add_argument("--task-id", help="查询已有异步任务，不重新提交")
-    parser.add_argument("--webhook", help="异步任务回调地址，可选")
-    parser.add_argument("--fail-on-task-failure", action="store_true", help="异步任务状态为 FAILURE 时使用非 0 退出码")
-    return parser.parse_args()
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=f"调用 ZZAI 生图模型 {MODEL}")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--prompt", help="图片生成提示词")
+    action.add_argument("--task-id", help="查询已有任务，只查询一次，不重新提交")
+    parser.add_argument("--image", action="append", default=[], help="参考图的本地路径或公网直链，可重复传入")
+    parser.add_argument("--size", help="比例、像素尺寸（如 1536x1024）或 auto；GIF 不接受比例")
+    parser.add_argument("--resolution", choices=["1k", "2k", "4k"], help="静态图分辨率档位")
+    parser.add_argument("--quality", choices=["auto", "low", "medium", "high", "xhigh", "max"])
+    parser.add_argument("--complexity", choices=["low", "medium", "high"], help="静态图复杂度")
+    parser.add_argument("--output-format", choices=OUTPUT_SUFFIXES, help="输出格式，生成默认 png")
+    parser.add_argument("--background", choices=["auto", "transparent", "opaque"])
+    parser.add_argument("--output-compression", type=int, help="JPEG 或 WebP 的压缩值（0–100）")
+    parser.add_argument("--n", type=int, default=1, help="输出数量，默认 1")
+    edit = parser.add_mutually_exclusive_group()
+    edit.add_argument("--mask-url", help="与首张参考图对齐的蒙版公网直链")
+    edit.add_argument("--markup-url", help="与首张参考图对齐的标注图公网直链")
+    parser.add_argument("--frame-count", type=int, help="GIF 帧数，默认 9")
+    parser.add_argument("--frame-duration-ms", type=int, help="GIF 每帧时长，默认 200 毫秒")
+    parser.add_argument("--svg-reasoning-effort", choices=["none", "minimal", "low", "medium", "high", "xhigh", "max"])
+    parser.add_argument("--output-dir", type=Path, default=default_output_dir(), help="结果文件目录")
+    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS, help="请求与轮询超时，单位秒")
+    parser.add_argument("--poll-interval", type=int, default=5, help="内置轮询间隔，单位秒")
+    parser.add_argument("--no-wait", action="store_true", help="提交后立即返回任务 ID")
+    parser.add_argument("--fail-on-task-failure", action="store_true", help="任务失败时使用非零退出码")
+    args = parser.parse_args(argv)
+    if args.poll_interval <= 0 or args.timeout <= 0:
+        parser.error("--poll-interval 和 --timeout 必须大于 0")
+    if args.task_id is not None and args.no_wait:
+        parser.error("--task-id 已只查询一次，不需要 --no-wait")
+    return args
 
 
-def validate_size(size):
-    if size == "auto":
+def validate_size(size, output_format, frame_count):
+    if size is None or size == "auto" or (output_format != "gif" and size in SIZES):
         return
-
-    try:
-        width_text, height_text = size.lower().split("x", 1)
-        width = int(width_text)
-        height = int(height_text)
-    except ValueError:
-        raise ValueError("size 必须是 auto 或类似 1024x1024 的格式")
-
-    long_edge = max(width, height)
-    short_edge = min(width, height)
-    pixels = width * height
-
-    if long_edge > 3840:
-        raise ValueError("size 最大边不能超过 3840px")
-    if width % 16 != 0 or height % 16 != 0:
-        raise ValueError("size 宽高都必须是 16 的倍数")
-    if long_edge / short_edge > 3:
-        raise ValueError("size 长边与短边比例不能超过 3:1")
-    if pixels < 655360 or pixels > 8294400:
-        raise ValueError("size 总像素数必须在 655360 到 8294400 之间")
-
-
-def build_generation_url(base_url, async_mode=False, webhook=None):
-    if not base_url:
-        raise ValueError("缺少 T8_BASE_URL 或 --base-url")
-    url = base_url.rstrip("/") + "/v1/images/generations"
-    if not async_mode:
-        return url
-
-    query = {"async": "true"}
-    if webhook:
-        query["webhook"] = webhook
-    return url + "?" + urllib.parse.urlencode(query)
-
-
-def build_task_url(base_url, task_id):
-    if not base_url:
-        raise ValueError("缺少 T8_BASE_URL 或 --base-url")
-    if not task_id:
-        raise ValueError("缺少 task_id")
-    return base_url.rstrip("/") + "/v1/images/tasks/" + urllib.parse.quote(task_id)
-
-
-def is_http_url(value):
-    parsed = urllib.parse.urlparse(value)
-    return parsed.scheme in ("http", "https")
-
-
-def image_mime_type(path):
-    suffix = path.suffix.lower()
-    if suffix == ".png":
-        return "image/png"
-    if suffix in (".jpg", ".jpeg"):
-        return "image/jpeg"
-    if suffix == ".webp":
-        return "image/webp"
-    raise ValueError(f"不支持的参考图格式: {path.suffix}")
-
-
-def encode_local_image(path_text):
-    path = Path(path_text).expanduser()
-    if not path.is_file():
-        raise ValueError(f"参考图文件不存在: {path_text}")
-
-    mime_type = image_mime_type(path)
-    b64_text = base64.b64encode(path.read_bytes()).decode("ascii")
-    return f"data:{mime_type};base64,{b64_text}"
-
-
-def normalize_image_inputs(image_values):
-    normalized = []
-    for value in image_values:
-        if value.startswith("data:") or is_http_url(value):
-            normalized.append(value)
-            continue
-        normalized.append(encode_local_image(value))
-    return normalized
-
-
-def post_json(url, api_key, payload, timeout):
-    if not api_key:
-        raise ValueError("缺少 T8_API_KEY 或 --api-key")
-
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8")
-            try:
-                return json.loads(body) if body else {}
-            except json.JSONDecodeError as exc:
-                raise RuntimeError(f"接口返回非 JSON 内容: {body[:500]}") from exc
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"接口返回 HTTP {exc.code}: {body}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"接口请求失败: {exc}") from exc
-
-
-def get_json(url, api_key, timeout):
-    if not api_key:
-        raise ValueError("缺少 T8_API_KEY 或 --api-key")
-
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="GET",
-    )
-
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8")
-            try:
-                return json.loads(body) if body else {}
-            except json.JSONDecodeError as exc:
-                raise RuntimeError(f"接口返回非 JSON 内容: {body[:500]}") from exc
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"接口返回 HTTP {exc.code}: {body}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"接口请求失败: {exc}") from exc
-
-
-def safe_suffix_from_url(url):
-    path = urllib.parse.urlparse(url).path
-    suffix = Path(path).suffix.lower()
-    return suffix if suffix in [".png", ".jpg", ".jpeg", ".webp"] else ".png"
-
-
-def safe_filename_part(value):
-    # 只保留常见文件名安全字符，避免任务 ID 或 request_id 中的特殊字符影响路径。
-    text = str(value or "").strip()
-    return "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "-" for ch in text).strip(".-")
-
-
-def download_url(url, output_path, timeout):
-    # 部分静态图片域名会拒绝默认 Python User-Agent，使用常见浏览器标识提高下载成功率。
-    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(request, timeout=timeout) as image_response:
-        output_path.write_bytes(image_response.read())
-
-
-def decode_b64_image(value):
-    # 兼容纯 base64 和 data:image/png;base64,... 两种返回格式。
-    image_suffix = ".png"
-    b64_text = value.strip()
-    if b64_text.startswith("data:"):
-        header, b64_text = b64_text.split(",", 1)
-        if "image/jpeg" in header or "image/jpg" in header:
-            image_suffix = ".jpg"
-        elif "image/webp" in header:
-            image_suffix = ".webp"
-
-    padding = (-len(b64_text)) % 4
-    if padding:
-        b64_text += "=" * padding
-
-    return base64.b64decode(b64_text), image_suffix
-
-
-def save_images(response_json, output_dir, timeout, name_prefix=None):
-    """将接口返回的图片保存到本地，路径统一为绝对路径，便于会话回传。"""
-    saved = []
-    urls = []
-    download_errors = []
-    data_items = response_json.get("data") if isinstance(response_json, dict) else None
-    if not isinstance(data_items, list):
-        return saved, urls, download_errors
-
-    safe_prefix = safe_filename_part(name_prefix)
-    for index, item in enumerate(data_items, start=1):
-        if not isinstance(item, dict):
-            continue
-        image_stem = f"image-{safe_prefix}-{index}" if safe_prefix else f"image-{index}"
-
-        if item.get("b64_json"):
-            image_bytes, image_suffix = decode_b64_image(item["b64_json"])
-            image_path = (output_dir / f"{image_stem}{image_suffix}").resolve()
-            image_path.write_bytes(image_bytes)
-            saved.append(str(image_path))
-            continue
-
-        if item.get("url"):
-            url = item["url"]
-            urls.append(url)
-            image_path = (output_dir / f"{image_stem}{safe_suffix_from_url(url)}").resolve()
-            try:
-                download_url(url, image_path, timeout)
-                saved.append(str(image_path))
-            except Exception as exc:
-                download_errors.append({"url": url, "error": str(exc)})
-
-    return saved, urls, download_errors
-
-
-def with_session_delivery(result):
-    """补充会话回传字段，提醒 Agent 不要只报告路径。"""
-    image_paths = result.get("image_paths") or []
-    absolute_paths = [str(Path(path).expanduser().resolve()) for path in image_paths]
-    result["image_paths"] = absolute_paths
-    result["absolute_image_paths"] = absolute_paths
-    result["session_delivery_required"] = True
-    result["session_delivery_hint"] = (
-        "生成成功后必须把 absolute_image_paths 中的图片主动发送到当前会话；"
-        "禁止只回复本地路径。优先附件/媒体发送，其次读取图片渲染预览，再次 Markdown 图片语法。"
-    )
-    if absolute_paths:
-        result["session_delivery_status"] = "pending_agent_send"
-    elif result.get("mode") == "async_submit":
-        result["session_delivery_status"] = "waiting_task"
-    elif result.get("task_status") == "FAILURE":
-        result["session_delivery_status"] = "not_applicable_failed"
-    else:
-        result["session_delivery_status"] = "no_images"
-    return result
-
-
-def write_json(output_dir, filename, value):
-    path = output_dir / filename
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    return str(path)
-
-
-def extract_task_id(response_json):
-    if not isinstance(response_json, dict):
-        return None
-    task_id = response_json.get("task_id")
-    if task_id:
-        return task_id
-    data = response_json.get("data")
-    if isinstance(data, dict):
-        return data.get("task_id")
-    return None
-
-
-def extract_task_data(response_json):
-    if not isinstance(response_json, dict):
-        return {}
-    data = response_json.get("data")
-    return data if isinstance(data, dict) else response_json
-
-
-def extract_image_response_from_task(response_json):
-    task_data = extract_task_data(response_json)
-    image_response = task_data.get("data")
-    if isinstance(image_response, dict):
-        return image_response
-    return {}
-
-
-def extract_task_error(response_json):
-    task_data = extract_task_data(response_json)
-    return (
-        task_data.get("fail_reason")
-        or task_data.get("error")
-        or task_data.get("message")
-        or task_data.get("failure_reason")
-    )
-
-
-def query_task(base_url, api_key, task_id, timeout):
-    return get_json(build_task_url(base_url, task_id), api_key, timeout)
-
-
-def poll_task(base_url, api_key, task_id, timeout, poll_interval, fail_on_task_failure=False):
-    deadline = time.monotonic() + timeout
-    last_response = None
-
-    while True:
-        last_response = query_task(base_url, api_key, task_id, timeout)
-        task_data = extract_task_data(last_response)
-        status = task_data.get("status")
-
-        if status == "SUCCESS":
-            return last_response
-        if status == "FAILURE":
-            if fail_on_task_failure:
-                fail_reason = extract_task_error(last_response) or "异步任务失败"
-                raise RuntimeError(f"异步任务失败: {fail_reason}")
-            return last_response
-
-        if time.monotonic() >= deadline:
-            progress = task_data.get("progress", "")
-            raise TimeoutError(f"异步任务仍未完成: task_id={task_id} status={status} progress={progress}")
-
-        time.sleep(max(1, poll_interval))
-
-
-def build_payload(args, model=None, size=None):
-    if not args.prompt:
-        raise ValueError("缺少 --prompt")
-
-    payload = {
-        "model": model or args.model,
-        "prompt": args.prompt,
-        "size": size or args.size,
-        "quality": args.quality,
-        "response_format": args.response_format,
-    }
-    if args.image:
-        payload["image"] = normalize_image_inputs(args.image)
+    match = re.fullmatch(r"([0-9]{1,4})x([0-9]{1,4})", size)
+    if not match:
+        raise ValueError("GIF 仅接受 auto 或单帧像素尺寸" if output_format == "gif" else "无效的比例或像素尺寸")
+    width, height = map(int, match.groups())
+    if not (0 < width <= 3840 and 0 < height <= 3840) or width % 16 or height % 16:
+        raise ValueError("尺寸宽高须为 16 的正倍数，且单边最多 3840 像素")
+
+    def valid_canvas(canvas_width, canvas_height, minimum_area):
+        return (max(canvas_width, canvas_height) <= 3840
+                and minimum_area <= canvas_width * canvas_height <= 8294400
+                and max(canvas_width, canvas_height) <= 3 * min(canvas_width, canvas_height))
+
+    if output_format == "gif":
+        # GIF 的尺寸指单帧，而边长、面积和比例限制针对包含空格的整张拼图。
+        columns, rows = (4, 2) if frame_count <= 8 else (3, 3) if frame_count == 9 else (4, 3) if frame_count <= 12 else (4, 4)
+        if not (valid_canvas(width * columns, height * rows, 1) or valid_canvas(width * rows, height * columns, 1)):
+            raise ValueError("GIF 整张拼图超出限制，请缩小单帧尺寸或减少帧数")
+    elif not valid_canvas(width, height, 655360):
+        raise ValueError("静态图和 SVG 的自定义尺寸须在 655360–8294400 像素内，长宽比不超过 3:1")
+
+
+def build_payload(args):
+    prompt = args.prompt.strip()
+    if not 1 <= len(prompt) <= 32000:
+        raise ValueError("提示词不能为空，且最多 32000 个字符")
+    output_format = args.output_format or "png"
+    is_static = output_format in STATIC_FORMATS
+    if not 1 <= args.n <= (4 if is_static else 1):
+        raise ValueError("静态图支持 1–4 张，插件每次输出一份 GIF 或 SVG")
+    edit_url = args.mask_url or args.markup_url
+    if not is_static and (args.image or edit_url or args.background or args.resolution or args.complexity):
+        raise ValueError("GIF 和 SVG 仅支持文生图，不使用静态图专用参数")
+    if edit_url and (not args.image or not is_web_url(edit_url)):
+        raise ValueError("蒙版和标注需要首张参考图，并且必须提供公网 HTTP(S) 直链")
+    if args.background == "transparent" and output_format not in ALPHA_FORMATS:
+        raise ValueError("透明背景只支持 PNG 或 WebP")
+    if args.output_compression is not None and (
+        output_format not in {"jpeg", "webp"} or not 0 <= args.output_compression <= 100
+    ):
+        raise ValueError("压缩值仅支持 JPEG 或 WebP，范围 0–100")
+
+    payload = {"model": MODEL, "prompt": prompt, "output_format": output_format, "n": args.n}
+    if output_format == "gif":
+        frame_count = 9 if args.frame_count is None else args.frame_count
+        duration = 200 if args.frame_duration_ms is None else args.frame_duration_ms
+        if not 2 <= frame_count <= 16 or duration < 20 or duration % 10:
+            raise ValueError("GIF 支持 2–16 帧，每帧至少 20 毫秒且须为 10 的倍数")
+        payload.update(frame_count=frame_count, frame_duration_ms=duration)
+    elif args.frame_count is not None or args.frame_duration_ms is not None:
+        raise ValueError("帧数和帧时长只适用于 GIF")
+    if output_format == "svg":
+        payload["svg"] = {"model": "gpt-5.4-mini"}
+        if args.svg_reasoning_effort:
+            payload["svg"]["reasoning"] = {"effort": args.svg_reasoning_effort}
+    elif args.svg_reasoning_effort:
+        raise ValueError("--svg-reasoning-effort 只适用于 SVG")
+    validate_size(args.size, output_format, payload.get("frame_count"))
+    for name in ("size", "resolution", "quality", "complexity", "background", "output_compression", "mask_url", "markup_url"):
+        value = getattr(args, name)
+        if value is not None:
+            payload[name] = value
     return payload
 
 
-def run_t8(args, output_dir, timestamp):
-    task_id = args.task_id
-    task_submit_path = None
-    effective_model = args.model
-    effective_size = args.size
-
-    if args.task_id:
-        response_json = query_task(args.base_url, args.api_key, args.task_id, args.timeout)
-        response_path = write_json(output_dir, f"task-{args.task_id}-{timestamp}.json", response_json)
-    elif args.sync:
-        response_json = post_json(
-            build_generation_url(args.base_url),
-            args.api_key,
-            build_payload(args, model=effective_model, size=effective_size),
-            args.timeout,
-        )
-        response_path = write_json(output_dir, f"response-{timestamp}.json", response_json)
-    else:
-        submit_response = post_json(
-            build_generation_url(args.base_url, async_mode=True, webhook=args.webhook),
-            args.api_key,
-            build_payload(args, model=effective_model, size=effective_size),
-            args.timeout,
-        )
-        task_submit_path = write_json(output_dir, f"task-submit-{timestamp}.json", submit_response)
-        task_id = extract_task_id(submit_response)
-        if not task_id:
-            raise RuntimeError(f"异步提交未返回 task_id: {json.dumps(submit_response, ensure_ascii=False)}")
-        if args.no_wait:
-            result = {
-                "provider": "t8",
-                "mode": "async_submit",
-                "task_id": task_id,
-                "task_submit_path": task_submit_path,
-                "model": effective_model,
-                "size": effective_size,
-                "quality": args.quality,
-                "response_format": args.response_format,
-                "timeout": args.timeout,
-                "image_paths": [],
-            }
-            return with_session_delivery(result)
-        response_json = poll_task(
-            args.base_url,
-            args.api_key,
-            task_id,
-            args.timeout,
-            args.poll_interval,
-            fail_on_task_failure=args.fail_on_task_failure,
-        )
-        response_path = write_json(output_dir, f"task-{task_id}-{timestamp}.json", response_json)
-
-    image_response = extract_image_response_from_task(response_json) if (args.task_id or not args.sync) else response_json
-    image_paths, image_urls, download_errors = save_images(image_response, output_dir, args.timeout, task_id or timestamp)
-    task_data = extract_task_data(response_json)
-
-    result = {
-        "provider": "t8",
-        "mode": "sync" if args.sync else "async",
-        "task_id": task_id,
-        "task_status": task_data.get("status"),
-        "task_progress": task_data.get("progress"),
-        "task_error": extract_task_error(response_json),
-        "task_submit_path": task_submit_path,
-        "response_path": response_path,
-        "image_paths": image_paths,
-        "image_urls": image_urls,
-        "download_errors": download_errors,
-        "model": effective_model,
-        "size": effective_size,
-        "quality": args.quality,
-        "response_format": args.response_format,
-        "timeout": args.timeout,
-        "output_dir": str(output_dir.resolve()),
+def delivery_report(task_id, task, paths=(), errors=(), *, submitted=False, requested_format=None):
+    status = task["status"]
+    return {
+        "provider": "zzai", "mode": "async_submit" if submitted else "async", "model": MODEL,
+        "task_id": task_id, "task_status": status, "task_progress": task.get("progress"),
+        "task_error": task.get("fail_reason"), "usage": task.get("usage"), "output_format": requested_format,
+        "image_paths": list(paths), "absolute_image_paths": list(paths), "download_errors": list(errors),
+        "session_delivery_required": True,
+        "session_delivery_status": (
+            "pending_agent_send" if paths else "not_applicable_failed" if status == "FAILURE"
+            else "no_images" if status == "SUCCESS" else "waiting_task"
+        ),
     }
-    return with_session_delivery(result)
 
 
-def main():
-    args = parse_args()
-    if args.poll_interval <= 0:
-        raise ValueError("--poll-interval 必须大于 0")
-    if args.timeout <= 0:
-        raise ValueError("--timeout 必须大于 0")
-    if not args.task_id:
-        validate_size(args.size)
+def run(args, client):
+    expected_format = args.output_format
+    if args.task_id is not None:
+        task_id = validate_task_id(args.task_id)
+    else:
+        payload = build_payload(args)
+        expected_format = payload["output_format"]
+        sources = reference_sources(args.image)
+        if sources:
+            payload["images"] = [source if isinstance(source, str) else client.upload_reference(*source) for source in sources]
+        try:
+            task_id = client.submit(payload)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise RuntimeError(f"提交未确认，请勿直接重提：{client.redact(exc)}") from None
+        if args.no_wait:
+            return delivery_report(task_id, {"status": "QUEUED"}, submitted=True, requested_format=expected_format)
 
-    output_dir = Path(args.output_dir).expanduser()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = time.strftime("%Y%m%d-%H%M%S")
+    try:
+        task = client.query(task_id) if args.task_id is not None else client.wait(task_id, args.poll_interval)
+        if task["status"] == "FAILURE" and task.get("fail_reason"):
+            task["fail_reason"] = client.redact(task["fail_reason"])
+        paths, errors = save_results(client, task_id, task, args.output_dir.expanduser(), expected_format) if task["status"] == "SUCCESS" else ([], [])
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise RuntimeError(f"任务 {task_id}：{client.redact(exc)}；请用 --task-id 继续查询，不要重提") from None
+    return delivery_report(task_id, task, paths, errors, requested_format=expected_format)
 
-    result = run_t8(args, output_dir, timestamp)
-    print(json.dumps(with_session_delivery(result), ensure_ascii=False, indent=2))
+
+def main(argv=None):
+    args = parse_args(argv)
+    client = ZzaiClient(os.environ.get("ZZAI_API_KEY", "").strip(), args.timeout)
+    result = run(args, client)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return int(args.fail_on_task_failure and result["task_status"] == "FAILURE")
 
 
 if __name__ == "__main__":
     try:
-        main()
-    except Exception as exc:
-        print(f"错误: {exc}", file=sys.stderr)
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
         sys.exit(1)

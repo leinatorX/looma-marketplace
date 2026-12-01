@@ -1,7 +1,7 @@
 {
   "name": "image-generator",
-  "version": "1.1.2",
-  "description": "Looma 内置图片生成技能 ImageGenerator：通过 gpt-image-2.5-sunburst 兼容接口文生图/图生图，并将结果主动发送到当前会话；适配慢上游长轮询。",
+  "version": "2.0.0",
+  "description": "Looma 图片生成技能：通过 ZZAI Sunburst 生成和编辑静态图片，支持透明背景、GIF 动图和 SVG 矢量图，并将原文件发送到当前会话。",
   "author": {
     "name": "leinatorX",
     "url": "https://github.com/leinatorX"
@@ -12,14 +12,14 @@
   "keywords": [
     "image",
     "generator",
-    "gpt-image-2.5-sunburst",
+    "zhenzhen-image-g-v2.6-sunburst",
     "design",
     "looma"
   ],
   "skills": "./skills/",
   "interface": {
     "displayName": "图片生成器",
-    "shortDescription": "生成图片并直接发送到当前会话，支持文生图与参考图编辑。",
+    "shortDescription": "生成静态图、透明图、GIF 或 SVG 并发送到当前会话。",
     "developerName": "leinatorX",
     "category": "Creativity",
     "brandColor": "#8B5CF6",

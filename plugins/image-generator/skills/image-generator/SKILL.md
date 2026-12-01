@@ -1,164 +1,43 @@
 ---
 name: image-generator
-description: Looma 图片生成技能 ImageGenerator。当用户要求生成、绘制、出图、改图、重绘、图生图、局部编辑、下载或保存图片，或提到 ImageGenerator、图片生成、AI出图、生图、海报、封面、公众号配图、小红书封面、视频号封面、抖音封面、知识图谱、信息图、gpt-image-2.5-sunburst、DALL·E 风格 /v1/images/generations 请求时使用。生成成功后必须把图片主动发送到当前会话，而不是只报告本地路径。上游可能排队数分钟，须耐心用同一 task_id 间隔轮询，禁止因慢而重提。
+description: Looma 图片生成技能 ImageGenerator。当用户要求出图、改图、图生图、封面、海报、信息图、透明背景 PNG/WebP、GIF 动图、SVG 矢量图，或明确指定此技能时使用。调用 ZZAI 的 zhenzhen-image-g-v2.6-sunburst；同一任务只提交一次，生成后把原文件作为会话附件交付。
 ---
 
 # ImageGenerator
 
-## 目标
+统一通过 ZZAI `zhenzhen-image-g-v2.6-sunburst` 生成和编辑静态图，或由文字生成 GIF / SVG。运行前确认进程可读取 `ZZAI_API_KEY`，只检查是否存在，不打印、复制、粘贴密钥，也不把密钥传为命令参数。缺失时提示用户配置，不猜测、不切换其他服务。版本 2 不再读取旧 T8 配置。
 
-使用 `gpt-image-2.5-sunburst` 兼容异步接口为 **Looma** 生成图片，并把结果 **主动发送到当前会话**，让用户在对话界面直接看到图片。
+## 选择模式
 
-本技能的交付目标是会话可见，而不是仅落盘：
+- **普通静态图**：默认 PNG。可传 `--size 16:9` 等比例或精确尺寸，或用 `--resolution 1k|2k|4k`。需要保留参考图比例时，省略 `--size`。
+- **透明背景**：传 `--background transparent --output-format png`，也可选 WebP；不能搭配 JPEG。不要只在提示词里写“透明”，也不要把棋盘格当透明。
+- **参考图编辑**：每张图用一次 `--image`，按提示词引用顺序传入，最多 16 张。已有公网直链直接使用；本地 PNG/JPEG/WebP 会先上传到 ZZAI 换取 24 小时有效的直链，不接受 Data URL。不要上传未获授权的本地素材。
+- **GIF**：纯文字，使用 `--output-format gif`；用 `--size` 指定单帧像素尺寸（不是宽高比），用 `--frame-count` 和 `--frame-duration-ms` 控制动画。
+- **SVG**：纯文字，使用 `--output-format svg`；一次一张，脚本自动传 `svg.model`。如果用户提供参考图要求“转成 SVG”或“图生 GIF”，先说明该接口不支持参考图输入，不要静默丢弃参考图。
 
-| 对比项 | 仅落盘交付 | Looma `ImageGenerator` |
-| --- | --- | --- |
-| 主交付物 | 写入目录并回报路径 | 把图片发回当前会话 |
-| 默认落盘目录 | 项目/技能 `outputs` | `~/.looma/temp/image-generator`（仅缓存） |
-| 成功标准 | 文件已保存 | 用户已在会话中看到图片 |
+尺寸、状态及接口字段见 `references/api.md`。平台尺寸与中文提示词模板见 `references/prompting.md`。默认用简体中文写提示词，保留用户要求的原文和专名。
 
-详细接口约束见 `references/api.md`。需要优化提示词、选择平台比例、生成中文海报或封面时，读取 `references/prompting.md`。
+## 提交与轮询
 
-## 硬性要求：会话回传
+以下示例从本技能目录执行。按需求选择**一条**提交命令，不要依次运行这些示例。
 
-生成成功后（`task_status=SUCCESS` 且 `absolute_image_paths` / `image_paths` 非空），**禁止**只回复“已保存到某某路径”。
-
-必须让用户在当前会话里看到图片：
-
-1. **优先（Looma）**：宿主会在 skill 脚本成功且路径有效时 **自动把图片挂为会话附件并渲染预览**。正文只需简短确认「已生成并展示」，**不要**再写会裂图的本地 Markdown 图片（如 `![](C:\...)` / `![](E:/...)`），宿主已展示附件即可。
-2. **仅当**宿主未挂载附件时，再用 Markdown（优先 `~/.looma/assets/attachments/` 下的托管路径，正斜杠）：
-
-```markdown
-![生成结果](C:/Users/you/.looma/assets/attachments/attachment_xxx.png)
+```text
+python scripts/generate_image.py --prompt "居中的红色五角星" --quality low --output-format png --background transparent --no-wait
+python scripts/generate_image.py --prompt "红球原地弹跳，动作首尾衔接" --output-format gif --size 768x512 --frame-count 4 --frame-duration-ms 120 --no-wait
+python scripts/generate_image.py --prompt "简洁的叶片矢量图标" --output-format svg --size 1536x1024 --no-wait
+python scripts/generate_image.py --prompt "把茶壶改为蓝色，保留轮廓和构图" --image "./reference.png" --no-wait
 ```
 
-3. 仅当路径无效或文件不存在时，才说明失败原因；不要假装已展示。
+拿到 `task_id` 后，约每 3–5 秒查询同一个任务，不要重新提交：
 
-补充说明：
-
-- 本地文件是缓存，不是最终交付；**会话可见**才是交付完成。
-- 可同时简要说明 `task_id`、尺寸、模型、质量；不要回显 API Key。
-- 有多张图时，逐张说明，不要只提第一张。
-
-## 慢上游与轮询（必须遵守）
-
-上游服务**不稳定且可能很慢**：有时约 30 秒出图，有时需要 **数分钟**。`NOT_START` / `IN_PROGRESS` **不等于失败**。
-
-1. **只提交一次**：同一用户需求只 `--no-wait` 提交一次，拿到 `task_id`。
-2. **只用同一 task_id 查询**：之后所有轮询必须是：
-
-```bash
+```text
 python scripts/generate_image.py --task-id "<同一个 task_id>"
 ```
 
-3. **禁止因慢而重提**：在未收到 `FAILURE`、未收到用户明确“重试/换尺寸重做”之前，**禁止**再次 `--prompt` 提交新任务（不要换 size/quality 开第二个任务）。
-4. **接受长时间排队**：连续多次 `NOT_START` 仍属正常；继续同一 `task_id` 查询即可。Looma 会在轮询之间自动间隔，你无需人为连打。
-5. **停止条件**（仅以下情况停止轮询）：
-   - `task_status` 为 `SUCCESS` 且有 `image_paths` / `absolute_image_paths` → 会话回传；
-   - `task_status` 为 `FAILURE` → 报告 `task_id` 与 `task_error`，等用户决定是否重试；
-   - 用户明确要求停止或改需求。
-6. **工具轮次将尽时**：若仍在排队，向用户说明“任务仍在生成中，请回复继续轮询”，并给出 `task_id`；不要改口称失败。
+`QUEUED`、`NOT_START`、`SUBMITTED`、`IN_PROGRESS` 都是等待状态。`SUCCESS` 后下载原文件；若下载失败或网络中断，保留并继续使用同一任务 ID。`FAILURE` 则报告 `task_error`，不自动重提。若未收到提交确认或 ID，也不要直接再发一次付费请求。工具轮次将尽时，把任务 ID 告知用户，不把未完成说成失败。省略 `--no-wait` 时，脚本可在同一进程内等待，超时后仍应按 ID 续查。
 
-## 快速流程
+## 会话交付
 
-1. 确认运行环境存在：
-   - `T8_BASE_URL`：图片服务 Base URL，不要包含末尾 `/v1/images/generations`。
-   - `T8_API_KEY`：Bearer API Key。
-   - `T8_REQUEST_TIMEOUT`：可选，请求超时秒数；默认 `600`。
-2. 从用户需求提取场景、平台、主题、文字、主体、风格、尺寸、质量和参考图。需要把简短需求改写成完整视觉设计任务书时，按 `references/prompting.md` 组织提示词。
-   - 如无特殊要求，提交给接口的 `prompt` 一律使用简体中文。
-   - 只有用户明确要求英文提示词、目标图片必须包含英文文案、或专有英文术语不可翻译时，才在提示词中保留英文。
-3. 校验尺寸：最大边不超过 `3840px`，宽高都是 `16` 的倍数，长短边比例不超过 `3:1`，总像素数在 `655360` 到 `8294400` 之间。
-4. 调用 `scripts/generate_image.py`（推荐先 `--no-wait`）。
-5. 用同一 `task_id` 轮询至 `SUCCESS` / `FAILURE`。
-6. 成功后完成 **会话回传**（见上文）。
-
-## 调用脚本
-
-> Looma Skill 脚本单次最长约 60 秒。高质量/排队出图经常更久，因此 **必须** 异步提交 + 分次查询，且接受总等待可达数分钟。
-
-### 推荐：先提交，再查询
-
-```bash
-python scripts/generate_image.py \
-  --prompt "一张写实风格的未来城市夜景" \
-  --size 1024x1024 \
-  --quality auto \
-  --no-wait
-```
-
-查询（可重复，参数可完全相同）：
-
-```bash
-python scripts/generate_image.py \
-  --task-id "3dad96708a77485e97ac7ef652796d7b"
-```
-
-### 短等待（仅在预计很快完成时使用）
-
-```bash
-python scripts/generate_image.py \
-  --prompt "一张写实风格的未来城市夜景" \
-  --size 1024x1024 \
-  --quality auto \
-  --timeout 50
-```
-
-若返回仍在处理中或超时，保留 `task_id`，继续用 `--task-id` 查询，**不要**重复提交同一需求。
-
-### 带参考图
-
-```bash
-python scripts/generate_image.py \
-  --prompt "保留主体，改成高级科技海报风格" \
-  --image "/path/to/ref.png" \
-  --size 1536x1024 \
-  --quality high \
-  --no-wait
-```
-
-用户在会话中上传的参考图，优先使用 Looma 附件的本地绝对路径；脚本会自动把本地文件转成 data URL。
-
-### 自定义缓存目录（可选）
-
-默认写入 `~/.looma/temp/image-generator`。用户明确要求保存到某目录时再指定：
-
-```bash
-python scripts/generate_image.py \
-  --prompt "..." \
-  --output-dir "D:/exports/posters" \
-  --no-wait
-```
-
-即使指定了 `output-dir`，成功后仍必须把图片发送到会话。
-
-## 参数选择
-
-- 默认使用 `/v1/images/generations?async=true`，模型为 `gpt-image-2.5-sunburst`。
-- 默认异步模式：提交后用 `GET /v1/images/tasks/{task_id}` 查询。
-- `--no-wait` 只提交并返回 `task_id`，适合 Looma 脚本超时边界。
-- `--task-id` 查询已有任务，不重新提交。
-- `--sync` 使用旧同步接口，仅作兼容用途。
-- 服务端 `FAILURE` 时默认输出失败 JSON 并以 0 退出，避免宿主误判为需要重提；只有明确需要失败语义时才加 `--fail-on-task-failure`。
-- `quality` 默认 `auto`；要更快用 `low`，要成品用 `high`。
-- `response_format` 默认 `b64_json`；异步结果可能只返回 `url`，脚本会兼容下载。
-- `size` 默认 `1024x1024`。公众号/海报等场景按 `references/prompting.md` 换算到接口合法尺寸。
-- `image` 支持 URL、本地路径或 `data:image/...;base64,...`，可重复传入。
-
-## 提示词语言
-
-- 默认用简体中文编写最终 `prompt`。
-- 技术名词、品牌名、API 名、模型名和画面中必须出现的英文原文可以保留英文。
-- 如果用户明确要求英文提示词或英文画面文案，按用户要求执行。
-
-## Looma 使用边界
-
-- 不要把 API Key 写入 `SKILL.md`、命令参数、聊天回复或日志说明。
-- 如果环境变量缺失，先提示用户配置 `T8_BASE_URL` 与 `T8_API_KEY`，不要猜测。
-- 本技能不配置、不修改 MCP；不要写入 `~/.looma/mcp/servers.json`。
-- 如果任务状态为 `FAILURE`，向用户报告 `task_id` 和失败原因，不要自动重新提交；只有用户明确要求重试时才重新生图。
-- **不要**因 `NOT_START` 持续很久而换尺寸/换质量重提。
-- 如果接口返回 `{}` 或非标准结构，保留响应 JSON 并说明没有可下载图片字段。
-- 如果用户要求生成违法、侵权、隐私泄露或高风险内容，拒绝该部分请求，并给出安全替代提示词。
-- 图片生成失败时，先检查尺寸合法性、认证头、Base URL 拼接和服务端原始错误。
-- 成功后必须完成 **会话回传**；只落盘不算完成。
+- 成功且 `absolute_image_paths` 非空时，Looma 宿主会导入这些原文件并挂为会话附件；确认附件是否出现，不要用 `![](C:/...)` 冒充预览。
+- 本地结果默认缓存于 `~/.looma/temp/image-generator`；如用户明确指定保存目录，在最终查询时也传 `--output-dir`。不裁切、重编码或丢弃 GIF 动画、PNG/WebP 透明度、SVG 矢量内容。
+- 若只下载到本地、附件未挂载或 `download_errors` 非空，按实际结果说明，不要声称已展示。多张结果按实际交付数量报告；如接口返回 `usage`，可简短说明实扣金额。

@@ -1,163 +1,33 @@
-# gpt-image-2.5-sunburst Generations 接口速查
+# ZZAI Sunburst 接口速查
 
-面向 Looma `image-generator`（展示名 ImageGenerator）。来源：`https://gpt-best.apifox.cn/api-447261009`。
+模型固定为 `zhenzhen-image-g-v2.6-sunburst`。服务地址为 `https://api.seedance.nz`；API 请求使用 `Authorization: Bearer <ZZAI_API_KEY>`，下载结果时不携带此头。按官方鉴权要求使用独立的 `User-Agent: Looma-ImageGenerator/2.0`，避免被识别为 `urllib` 默认客户端。参考：[模型参数](https://api.seedance.nz/models/zhenzhen-image-g-v2.6-sunburst) · [完整接口文档](https://api.seedance.nz/docs/llms.txt)。
 
-## 默认异步 Endpoint
+## 端点与响应
 
-```http
-POST /v1/images/generations?async=true
-Authorization: Bearer {{YOUR_API_KEY}}
-Content-Type: application/json
-```
+| 方法与端点 | 作用 |
+| --- | --- |
+| `POST /v1/files/upload` | 可选，上传本地参考图，multipart 字段 `file`，取顶层 `url`。单文件不超过 50 MiB，链接约 24 小时有效。已有公网 HTTP(S) 图片直链就跳过。 |
+| `POST /v1/image/generations` | 以 JSON 提交异步任务，保存顶层 `task_id`，若没有该字段则用 `id`。 |
+| `GET /v1/image/generations/{id}` | 每 3–5 秒查一次 `data.status`。`SUCCESS` 使用 `data.result_url` 或多图响应的 `data.data.content.image_urls`，`FAILURE` 使用 `data.fail_reason`。`data.usage` 是终态结算信息（如有）。 |
 
-异步提交返回：
-
-```json
-{
-  "task_id": "3dad96708a77485e97ac7ef652796d7b"
-}
-```
-
-查询任务：
-
-```http
-GET /v1/images/tasks/{task_id}
-Authorization: Bearer {{YOUR_API_KEY}}
-```
-
-状态值：
-
-- `IN_PROGRESS`：处理中
-- `FAILURE`：失败
-- `SUCCESS`：成功
-
-成功后结果通常位于：
-
-```json
-{
-  "data": {
-    "status": "SUCCESS",
-    "progress": "100%",
-    "data": {
-      "data": [
-        {
-          "url": "https://...",
-          "b64_json": "",
-          "revised_prompt": "..."
-        }
-      ]
-    }
-  }
-}
-```
-
-异步查询结果可能只返回 `url`，即使提交时指定了 `response_format=b64_json`，调用方仍需兼容 URL 下载。
-
-## 同步 Endpoint
-
-```http
-POST /v1/images/generations
-Authorization: Bearer {{YOUR_API_KEY}}
-Content-Type: application/json
-```
-
-实际请求地址为：
-
-```text
-{{BASE_URL}}/v1/images/generations?async=true
-```
+结果链接可能过期，应及时下载。任务排队或网络中断时只续查同一 ID，不重新提交。插件不使用旧的 `/v1/images/generations`、`/v1/images/tasks/{id}` 或 `response_format`。
 
 ## 请求体
 
-```json
-{
-  "model": "gpt-image-2.5-sunburst",
-  "prompt": "string",
-  "size": "1024x1024",
-  "quality": "auto",
-  "response_format": "b64_json",
-  "image": ["string"]
-}
-```
+所有模式均需顶层 `model` 与 `prompt`。提示词最多 32000 字符。可选 `quality` 为 `auto`、`low`、`medium`、`high`、`xhigh`、`max`。
 
-字段说明：
+| 模式 | 顶层参数与限制 |
+| --- | --- |
+| 静态图 | `output_format` 为 `png`、`jpeg` 或 `webp`；`n` 为 1–4；`resolution` 为 `1k`、`2k`、`4k`，精确像素尺寸优先；`complexity` 为 `low`、`medium`、`high`。 |
+| 透明背景 | `background: "transparent"` 搭配 `output_format: "png"` 或 `"webp"`。`background` 不是 `metadata` 字段，与 JPEG 不兼容。 |
+| 参考图编辑 | `images` 按顺序传最多 16 张公网直链；`mask_url`、`markup_url` 二选一且与第一张图对齐；省略 `size` 可保留参考图比例。 |
+| GIF | `output_format: "gif"`，纯文生图；单帧 `size` 为 `auto` 或像素尺寸。`frame_count` 为 2–16，默认 9；`frame_duration_ms` 至少 20，须是 10 的倍数，默认 200。插件一次请求一份，不传参考图、背景或压缩参数。 |
+| SVG | `output_format: "svg"`，纯文生图，`n: 1`，须有 `svg: {"model":"gpt-5.4-mini"}`，可选 `svg.reasoning.effort`。不传参考图、背景或压缩参数。 |
 
-- `model`：模型名，默认用 `gpt-image-2.5-sunburst`。
-- `prompt`：生成提示词。
-- `size`：图片尺寸，也可用 `auto`。
-- `quality`：`low`、`medium`、`high`、`auto`。
-- `response_format`：可选 `url` 或 `b64_json`，默认按 `b64_json` 处理，便于脚本落本地文件后回传到会话。
-- `image`：参考图数组。远程 URL 可原样传入；本地路径必须先转成 `data:image/...;base64,...`，否则远端 API 读不到本机文件。脚本会自动完成本地图片转换。
+- 静态图和 SVG：支持 `auto`、常见比例（如 `16:9`）或精确像素（如 `1536x1024`）。精确尺寸宽高为 16 的正倍数、单边不超过 3840、面积 655360–8294400 像素、长宽比不超过 3:1。
+- GIF：宽高为 16 的正倍数，不接收比例名。整张拼图单边不超过 3840、面积不超过 8294400 像素、长宽比不超过 3:1。拼图网格分别为 2–8 帧 `4×2`、9 帧 `3×3`、10–12 帧 `4×3`、13–16 帧 `4×4`，可互换行列；空格也算面积。
+- `output_compression` 仅 JPEG / WebP 可用，范围 0–100。
 
-## 尺寸约束
+## 会话交付契约
 
-- 最大边长小于或等于 `3840px`。
-- 宽和高都必须是 `16px` 的倍数。
-- 长边与短边比例不得超过 `3:1`。
-- 总像素数至少 `655360`，最多 `8294400`。
-
-常用尺寸：
-
-- `1024x1024`
-- `1536x1024`
-- `1024x1536`
-- `2048x2048`
-- `2048x1152`
-- `3840x2160`
-- `2160x3840`
-- `auto`
-
-## 异步 cURL 示例
-
-```bash
-curl --location "{{BASE_URL}}/v1/images/generations?async=true" \
-  --header "Authorization: Bearer {{YOUR_API_KEY}}" \
-  --header "Content-Type: application/json" \
-  --data '{
-    "model": "gpt-image-2.5-sunburst",
-    "prompt": "一张写实风格的未来城市夜景",
-    "size": "1024x1024",
-    "quality": "auto",
-    "response_format": "b64_json",
-    "image": ["data:image/png;base64,..."]
-  }'
-```
-
-查询结果：
-
-```bash
-curl --location "{{BASE_URL}}/v1/images/tasks/3dad96708a77485e97ac7ef652796d7b" \
-  --header "Authorization: Bearer {{YOUR_API_KEY}}" \
-  --header "Content-Type: application/json"
-```
-
-## 响应兼容性
-
-文档页面的返回示例只给出 `{}`，因此调用方需要兼容以下情况：
-
-- `data[].b64_json`
-- `data[].url`
-- 其它平台自定义字段
-- 空对象或错误对象
-
-如果无法识别图片字段，保留完整响应供排查。
-
-## Looma 超时与轮询
-
-Looma Skill 脚本默认最长运行约 60 秒。高质量生成可能超过该限制。
-
-推荐策略：
-
-1. 先用 `--no-wait` 提交，快速拿到 `task_id`；
-2. 再用 `--task-id` 分次查询，直到 `SUCCESS` 或 `FAILURE`；
-3. 成功后根据 `image_paths` 把图片发回当前会话。
-
-也可单次使用 `--timeout 50` 做短等待；若未完成，继续用 `--task-id` 查询，不要重新提交。
-
-## 失败与重试策略
-
-服务端任务返回 `FAILURE` 时，脚本默认把失败作为已处理结果输出，退出码仍为 `0`，避免宿主把命令失败误判为需要重新提交。
-
-只有在显式传入 `--fail-on-task-failure` 时，任务状态为 `FAILURE` 才会使用非 `0` 退出码。
-
-遇到 `FAILURE` 后，应先报告 `task_id` 和失败原因，不要自动重试；只有用户明确要求重试时才重新提交生图请求。
+脚本只从成功任务下载，按文件内容识别 PNG、JPEG、WebP、GIF 或 SVG，保留原始字节和正确后缀。输出 `task_id`、`task_status`、`absolute_image_paths`、`image_paths`、`download_errors` 及 `session_delivery_*`，供 Looma 导入。轮询时不输出 API Key 或结果直链；下载失败与生成失败分别报告。
