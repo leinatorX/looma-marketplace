@@ -15,6 +15,7 @@ from zzai_client import (
 DEFAULT_TIMEOUT_SECONDS = 600
 STATIC_FORMATS = {"png", "jpeg", "webp"}
 ALPHA_FORMATS = {"png", "webp"}
+QUEUED_STATUSES = {"QUEUED", "NOT_START", "SUBMITTED"}
 SIZES = {"auto", "1:1", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16", "2:1", "1:2", "21:9", "9:21", "3:1", "1:3"}
 
 
@@ -123,17 +124,49 @@ def build_payload(args):
     return payload
 
 
-def delivery_report(task_id, task, paths=(), errors=(), *, submitted=False, requested_format=None, size=None):
-    status = task["status"]
+def parse_progress_percent(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        numeric = float(value)
+    elif isinstance(value, str):
+        match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*%?\s*", value)
+        if not match:
+            return None
+        numeric = float(match.group(1))
+    else:
+        return None
+    return numeric if 0.0 <= numeric <= 100.0 else None
+
+
+def normalize_task_state(task):
+    status = str(task["status"]).upper()
+    progress = task.get("progress")
+    if status in QUEUED_STATUSES:
+        percent = parse_progress_percent(progress)
+        # ZZAI Sunburst 在实际生成期会长期返回 QUEUED + 静态 "10%" 直到直接 SUCCESS；
+        # 排队态带非零静态百分比代表已转入上游执行，归一为无假百分比的 IN_PROGRESS 以驱动渐进动效。
+        if percent is not None and 0.0 < percent < 100.0:
+            return "IN_PROGRESS", None
+        # 真正排队中（如 NOT_START / 0%）不透传静态占位百分比，避免界面出现“排队中 0%”。
+        return status, None
+    return status, progress
+
+
+def delivery_report(
+    task_id, task, paths=(), errors=(), *, submitted=False, downloading=False, requested_format=None, size=None
+):
+    status, progress = normalize_task_state(task)
     return {
         "provider": "zzai", "mode": "async_submit" if submitted else "async", "model": MODEL,
-        "task_id": task_id, "task_status": status, "task_progress": task.get("progress"),
+        "task_id": task_id, "task_status": status, "task_progress": progress,
         "size": size,
         "task_error": task.get("fail_reason"), "usage": task.get("usage"), "output_format": requested_format,
         "image_paths": list(paths), "absolute_image_paths": list(paths), "download_errors": list(errors),
         "session_delivery_required": True,
         "session_delivery_status": (
             "pending_agent_send" if paths else "not_applicable_failed" if status == "FAILURE"
+            else "downloading" if status == "SUCCESS" and downloading
             else "no_images" if status == "SUCCESS" else "waiting_task"
         ),
     }
@@ -144,16 +177,18 @@ def run(args, client, on_progress=None):
     requested_size = args.size if args.size and args.size != "auto" else None
     last_emitted = None
 
-    def emit(task, *, submitted=False):
+    def emit(task, *, submitted=False, downloading=False):
         nonlocal last_emitted
         if on_progress is None:
             return
-        snapshot = (task["status"], task.get("progress"))
+        status, progress = normalize_task_state(task)
+        snapshot = (status, progress, downloading)
         if snapshot == last_emitted:
             return
         last_emitted = snapshot
         on_progress(delivery_report(
-            task_id, task, submitted=submitted, requested_format=expected_format, size=requested_size,
+            task_id, task, submitted=submitted, downloading=downloading,
+            requested_format=expected_format, size=requested_size,
         ))
 
     if args.task_id is not None:
@@ -186,7 +221,7 @@ def run(args, client, on_progress=None):
             task["fail_reason"] = client.redact(task["fail_reason"])
         if task["status"] == "SUCCESS":
             # 下载大文件前先通知前端进入交付加载态，使点阵平滑推进到全幅点亮。
-            emit(task)
+            emit(task, downloading=True)
             paths, errors = save_results(client, task_id, task, args.output_dir.expanduser(), expected_format)
         else:
             paths, errors = [], []

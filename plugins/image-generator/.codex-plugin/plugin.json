@@ -1,6 +1,6 @@
 {
   "name": "image-generator",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "Looma 图片生成技能：通过 ZZAI Sunburst 生成和编辑静态图片，支持透明背景、GIF 动图和 SVG 矢量图，并将原文件发送到当前会话。",
   "author": {
     "name": "leinatorX",

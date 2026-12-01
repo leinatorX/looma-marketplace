@@ -168,6 +168,38 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(final["size"], "3:4")
         self.assertEqual(len(final["absolute_image_paths"]), 1)
 
+    def test_queued_placeholder_progress_normalizes_for_streaming_and_zero_is_stripped(self):
+        opener = Mock()
+        self.client.api_opener = opener
+        opener.open.side_effect = [
+            io.BytesIO(b'{"id":"task_sunburst"}'),
+            io.BytesIO(b'{"data":{"status":"NOT_START","progress":"0%"}}'),
+            io.BytesIO(b'{"data":{"status":"QUEUED","progress":"10%"}}'),
+            io.BytesIO(b'{"data":{"status":"QUEUED","progress":"10%"}}'),
+            io.BytesIO(b'{"data":{"status":"SUCCESS","progress":"100%","result_url":"https://files.example.test/out.png"}}'),
+        ]
+        streamed = []
+        with tempfile.TemporaryDirectory() as directory, patch.object(zzai.time, "sleep"):
+            response = Mock()
+            response.geturl.return_value = "https://files.example.test/out.png"
+            response.read.return_value = PNG
+            with patch.object(zzai.urllib.request, "urlopen") as download:
+                download.return_value.__enter__.return_value = response
+                args = generator.parse_args(["--prompt", "山林剧照", "--size", "16:9", "--output-dir", directory])
+                final = generator.run(args, self.client, on_progress=streamed.append)
+        # 排队态 0% 不透传；ZZAI 的 QUEUED + "10%" 归一为无假百分比的 IN_PROGRESS 并去重；下载前标为 downloading。
+        self.assertEqual(
+            [(item["task_status"], item["task_progress"], item["size"], item["session_delivery_status"]) for item in streamed],
+            [
+                ("QUEUED", None, "16:9", "waiting_task"),
+                ("NOT_START", None, "16:9", "waiting_task"),
+                ("IN_PROGRESS", None, "16:9", "waiting_task"),
+                ("SUCCESS", "100%", "16:9", "downloading"),
+            ],
+        )
+        self.assertEqual(final["session_delivery_status"], "pending_agent_send")
+        self.assertEqual(final["task_progress"], "100%")
+
     def test_failed_or_uncertain_submission_is_not_retried(self):
         opener = Mock()
         self.client.api_opener = opener
