@@ -45,7 +45,7 @@ def parse_args(argv=None):
     parser.add_argument("--svg-reasoning-effort", choices=["none", "minimal", "low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--output-dir", type=Path, default=default_output_dir(), help="结果文件目录")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS, help="请求与轮询超时，单位秒")
-    parser.add_argument("--poll-interval", type=int, default=5, help="内置轮询间隔，单位秒")
+    parser.add_argument("--poll-interval", type=int, default=3, help="内置轮询间隔，单位秒")
     parser.add_argument("--no-wait", action="store_true", help="提交后立即返回任务 ID")
     parser.add_argument("--fail-on-task-failure", action="store_true", help="任务失败时使用非零退出码")
     args = parser.parse_args(argv)
@@ -123,11 +123,12 @@ def build_payload(args):
     return payload
 
 
-def delivery_report(task_id, task, paths=(), errors=(), *, submitted=False, requested_format=None):
+def delivery_report(task_id, task, paths=(), errors=(), *, submitted=False, requested_format=None, size=None):
     status = task["status"]
     return {
         "provider": "zzai", "mode": "async_submit" if submitted else "async", "model": MODEL,
         "task_id": task_id, "task_status": status, "task_progress": task.get("progress"),
+        "size": size,
         "task_error": task.get("fail_reason"), "usage": task.get("usage"), "output_format": requested_format,
         "image_paths": list(paths), "absolute_image_paths": list(paths), "download_errors": list(errors),
         "session_delivery_required": True,
@@ -138,8 +139,23 @@ def delivery_report(task_id, task, paths=(), errors=(), *, submitted=False, requ
     }
 
 
-def run(args, client):
+def run(args, client, on_progress=None):
     expected_format = args.output_format
+    requested_size = args.size if args.size and args.size != "auto" else None
+    last_emitted = None
+
+    def emit(task, *, submitted=False):
+        nonlocal last_emitted
+        if on_progress is None:
+            return
+        snapshot = (task["status"], task.get("progress"))
+        if snapshot == last_emitted:
+            return
+        last_emitted = snapshot
+        on_progress(delivery_report(
+            task_id, task, submitted=submitted, requested_format=expected_format, size=requested_size,
+        ))
+
     if args.task_id is not None:
         task_id = validate_task_id(args.task_id)
     else:
@@ -153,23 +169,38 @@ def run(args, client):
         except (OSError, ValueError, RuntimeError) as exc:
             raise RuntimeError(f"提交未确认，请勿直接重提：{client.redact(exc)}") from None
         if args.no_wait:
-            return delivery_report(task_id, {"status": "QUEUED"}, submitted=True, requested_format=expected_format)
+            return delivery_report(
+                task_id, {"status": "QUEUED"}, submitted=True, requested_format=expected_format, size=requested_size,
+            )
+        # 提交确认后立即流式输出排队态，让 Looma 前端第一时间按目标比例渲染占位。
+        emit({"status": "QUEUED"}, submitted=True)
 
     try:
-        task = client.query(task_id) if args.task_id is not None else client.wait(task_id, args.poll_interval)
+        if args.task_id is not None:
+            task = client.query(task_id)
+        elif on_progress is not None:
+            task = client.wait(task_id, args.poll_interval, on_update=emit)
+        else:
+            task = client.wait(task_id, args.poll_interval)
         if task["status"] == "FAILURE" and task.get("fail_reason"):
             task["fail_reason"] = client.redact(task["fail_reason"])
-        paths, errors = save_results(client, task_id, task, args.output_dir.expanduser(), expected_format) if task["status"] == "SUCCESS" else ([], [])
+        if task["status"] == "SUCCESS":
+            # 下载大文件前先通知前端进入交付加载态，使点阵平滑推进到全幅点亮。
+            emit(task)
+            paths, errors = save_results(client, task_id, task, args.output_dir.expanduser(), expected_format)
+        else:
+            paths, errors = [], []
     except (OSError, ValueError, RuntimeError) as exc:
         raise RuntimeError(f"任务 {task_id}：{client.redact(exc)}；请用 --task-id 继续查询，不要重提") from None
-    return delivery_report(task_id, task, paths, errors, requested_format=expected_format)
+    return delivery_report(task_id, task, paths, errors, requested_format=expected_format, size=requested_size)
 
 
 def main(argv=None):
     args = parse_args(argv)
     client = ZzaiClient(os.environ.get("ZZAI_API_KEY", "").strip(), args.timeout)
-    result = run(args, client)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    # 轮询阶段以单行 JSON 实时 flush 到 stdout，供宿主经 command_output_delta 驱动进度 UI。
+    result = run(args, client, on_progress=lambda report: print(json.dumps(report, ensure_ascii=False), flush=True))
+    print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
     return int(args.fail_on_task_failure and result["task_status"] == "FAILURE")
 
 

@@ -134,6 +134,40 @@ class ClientTests(unittest.TestCase):
         self.assertIsNone(request.get_header("Authorization"))
         self.assertEqual(download.call_args.kwargs, {"timeout": 30})
 
+    def test_wait_streams_deduplicated_progress_updates_with_size(self):
+        opener = Mock()
+        self.client.api_opener = opener
+        opener.open.side_effect = [
+            io.BytesIO(b'{"id":"task_stream"}'),
+            io.BytesIO(b'{"data":{"status":"QUEUED"}}'),
+            io.BytesIO(b'{"data":{"status":"IN_PROGRESS","progress":35}}'),
+            io.BytesIO(b'{"data":{"status":"IN_PROGRESS","progress":35}}'),
+            io.BytesIO(b'{"data":{"status":"IN_PROGRESS","progress":80}}'),
+            io.BytesIO(b'{"data":{"status":"SUCCESS","result_url":"https://files.example.test/out.png"}}'),
+        ]
+        streamed = []
+        with tempfile.TemporaryDirectory() as directory, patch.object(zzai.time, "sleep"):
+            response = Mock()
+            response.geturl.return_value = "https://files.example.test/out.png"
+            response.read.return_value = PNG
+            with patch.object(zzai.urllib.request, "urlopen") as download:
+                download.return_value.__enter__.return_value = response
+                args = generator.parse_args(["--prompt", "夜色海报", "--size", "3:4", "--output-dir", directory])
+                final = generator.run(args, self.client, on_progress=streamed.append)
+        # 相同的 QUEUED 与重复的 35% 进度应被去重，只流式上报状态/进度跃迁与下载前 SUCCESS。
+        self.assertEqual(
+            [(item["task_status"], item["task_progress"], item["size"]) for item in streamed],
+            [
+                ("QUEUED", None, "3:4"),
+                ("IN_PROGRESS", 35, "3:4"),
+                ("IN_PROGRESS", 80, "3:4"),
+                ("SUCCESS", None, "3:4"),
+            ],
+        )
+        self.assertEqual(final["task_status"], "SUCCESS")
+        self.assertEqual(final["size"], "3:4")
+        self.assertEqual(len(final["absolute_image_paths"]), 1)
+
     def test_failed_or_uncertain_submission_is_not_retried(self):
         opener = Mock()
         self.client.api_opener = opener

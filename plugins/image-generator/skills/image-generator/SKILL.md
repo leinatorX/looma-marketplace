@@ -19,22 +19,22 @@ description: Looma 图片生成技能 ImageGenerator。当用户要求出图、�
 
 ## 提交与轮询
 
-以下示例从本技能目录执行。按需求选择**一条**提交命令，不要依次运行这些示例。
+以下示例从本技能目录执行。按需求选择**一条**提交命令，不要依次运行这些示例。**默认不要加 `--no-wait`**，也不要用 `Start-Sleep` / `sleep` 长时间干等后再单次查询——脚本会在单进程内默认每 3 秒轮询同一任务，并在状态或进度变化时实时逐行刷新 JSON 给界面展示，完成后自动下载原文件返回：
 
 ```text
-python scripts/generate_image.py --prompt "居中的红色五角星" --quality low --output-format png --background transparent --no-wait
-python scripts/generate_image.py --prompt "红球原地弹跳，动作首尾衔接" --output-format gif --size 768x512 --frame-count 4 --frame-duration-ms 120 --no-wait
-python scripts/generate_image.py --prompt "简洁的叶片矢量图标" --output-format svg --size 1536x1024 --no-wait
-python scripts/generate_image.py --prompt "把茶壶改为蓝色，保留轮廓和构图" --image "./reference.png" --no-wait
+python scripts/generate_image.py --prompt "居中的红色五角星" --quality low --output-format png --background transparent
+python scripts/generate_image.py --prompt "红球原地弹跳，动作首尾衔接" --output-format gif --size 768x512 --frame-count 4 --frame-duration-ms 120
+python scripts/generate_image.py --prompt "简洁的叶片矢量图标" --output-format svg --size 1536x1024
+python scripts/generate_image.py --prompt "把茶壶改为蓝色，保留轮廓和构图" --image "./reference.png"
 ```
 
-拿到 `task_id` 后，约每 3–5 秒查询同一个任务，不要重新提交：
+仅在脚本超时、网络中断，或明确需要手动接续已有 `task_id`（例如使用了 `--no-wait` 并发提交多任务）时，按每 3–5 秒续查同一个任务，不要重新提交：
 
 ```text
 python scripts/generate_image.py --task-id "<同一个 task_id>"
 ```
 
-`QUEUED`、`NOT_START`、`SUBMITTED`、`IN_PROGRESS` 都是等待状态。`SUCCESS` 后下载原文件；若下载失败或网络中断，保留并继续使用同一任务 ID。`FAILURE` 则报告 `task_error`，不自动重提。若未收到提交确认或 ID，也不要直接再发一次付费请求。工具轮次将尽时，把任务 ID 告知用户，不把未完成说成失败。省略 `--no-wait` 时，脚本可在同一进程内等待，超时后仍应按 ID 续查。
+`QUEUED`、`NOT_START`、`SUBMITTED`、`IN_PROGRESS` 都是等待状态。`SUCCESS` 后下载原文件；若下载失败或网络中断，保留并继续使用同一任务 ID。`FAILURE` 则报告 `task_error`，不自动重提。若未收到提交确认或 ID，也不要直接再发一次付费请求。工具轮次将尽时，把任务 ID 告知用户，不把未完成说成失败。
 
 ## 会话交付
 

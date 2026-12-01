@@ -137,8 +137,9 @@ class ZzaiClient:
             raise RuntimeError(f"ZZAI 返回未知任务状态：{self.redact(status)}")
         return {**task, "status": status}
 
-    def wait(self, task_id, interval):
+    def wait(self, task_id, interval, on_update=None):
         deadline = time.monotonic() + self.timeout
+        last_snapshot = None
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -146,6 +147,11 @@ class ZzaiClient:
             task = self.query(task_id, timeout=remaining)
             if task["status"] not in PENDING_STATUSES:
                 return task
+            # 仅在状态或进度发生变化时通知上层，避免重复刷屏相同状态。
+            snapshot = (task["status"], task.get("progress"))
+            if on_update is not None and snapshot != last_snapshot:
+                last_snapshot = snapshot
+                on_update(task)
             time.sleep(max(0, min(interval, deadline - time.monotonic())))
 
     def download(self, url):
