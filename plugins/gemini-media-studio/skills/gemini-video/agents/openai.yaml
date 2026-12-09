@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gemini Video"
+  short_description: "用 Gemini Omni 1.2 Flash 生成带原生音频的视频，支持多轮编辑、首尾帧插值与视频扩展。"
+  default_prompt: "Use $gemini-video to generate a video from my prompt and send the result into this conversation."

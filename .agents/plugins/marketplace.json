@@ -53,6 +53,18 @@
       "category": "Creativity"
     },
     {
+      "name": "gemini-media-studio",
+      "source": {
+        "source": "local",
+        "path": "./plugins/gemini-media-studio"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Creativity"
+    },
+    {
       "name": "looma-test-plugin",
       "source": {
         "source": "local",

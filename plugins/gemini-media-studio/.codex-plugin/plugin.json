@@ -1,0 +1,31 @@
+{
+  "name": "gemini-media-studio",
+  "version": "1.0.0",
+  "description": "Google Gemini 多媒体创作插件：Nano Banana 3 生图与编辑、Omni 1.2 Flash 视频生成与编辑、Lyria 3.5 音乐生成，三条能力共用 Interactions API。",
+  "author": {
+    "name": "leinatorX",
+    "url": "https://github.com/leinatorX"
+  },
+  "homepage": "https://github.com/leinatorX/looma-marketplace/tree/main/plugins/gemini-media-studio",
+  "repository": "https://github.com/leinatorX/looma-marketplace",
+  "license": "MIT",
+  "keywords": [
+    "gemini",
+    "image",
+    "video",
+    "music",
+    "nano-banana",
+    "omni",
+    "lyria",
+    "looma"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Gemini 媒体工作室",
+    "shortDescription": "生图、视频、音乐三合一：Nano Banana 3、Omni 1.2 Flash、Lyria 3.5。",
+    "developerName": "leinatorX",
+    "category": "Creativity",
+    "brandColor": "#4285F4",
+    "composerIcon": "./assets/icon.png"
+  }
+}

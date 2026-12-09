@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gemini Image"
+  short_description: "用 Gemini Nano Banana 3 生图与编辑，支持透明通道、图层分解、抠图、硬蒙版与分层 SVG。"
+  default_prompt: "Use $gemini-image to generate an image from my prompt and send the result into this conversation."

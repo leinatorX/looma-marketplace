@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gemini Music"
+  short_description: "用 Gemini Lyria 3.5 生成 44.1 kHz 立体声音乐，支持曲式结构、自定义歌词与图生音乐。"
+  default_prompt: "Use $gemini-music to generate a song from my prompt and send the result into this conversation."

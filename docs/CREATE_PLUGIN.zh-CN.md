@@ -188,6 +188,44 @@ description: 当用户需要完成某类明确任务、提到相关关键词或�
 - 外部网络请求必须说明目标域名和用途；
 - 不得修改 `~/.looma/mcp/servers.json` 或绕过 Looma 审批流程。
 
+### 6.4 stdout 进度协议
+
+Looma 会实时读取技能脚本的 **stdout**，把其中符合约定的**单行 JSON** 当作进度事件，
+驱动**命令卡片**的进度显示。这条通道由宿主解析，**脚本一旦往 stdout 打印非 JSON 内容，
+宿主的进度解析就会失效**，用户侧表现为命令卡片不再更新进度。
+
+注意区分两套进度 UI，不要混为一谈：
+
+| 进度 UI | 触发条件 | 插件能否自己实现 |
+| --- | --- | --- |
+| 命令卡片进度 | 脚本 stdout 里的单行 JSON | 能，本节描述的就是它 |
+| 「正在生成图片」点阵卡片 | 会话里出现 `image_generation_call` item | **不能**，它属于 Codex 内置 `image_gen` 工具 |
+
+点阵卡片由宿主在 `codex_runtime::image_generation` 投影出 `imageGeneration` item 后渲染，
+该 item 只能由内置生图工具写入会话记录。**技能脚本生图不会触发那个点阵动效**；
+需要那个动效时，应改用宿主内置的生图工具，而不是在脚本里模仿。
+
+约定如下：
+
+- 状态变化时向 stdout 打印**一行** JSON 并立即 `flush`；
+- 字段：
+
+  | 字段 | 说明 |
+  | --- | --- |
+  | `task_status` | `QUEUED` / `IN_PROGRESS` / `SUCCESS` / `FAILURE` |
+  | `task_progress` | 真实百分比（0–100）；**没有真实百分比时必须为 `null`** |
+  | `size` | 目标比例（如 `16:9`），宿主据此渲染占位图尺寸 |
+  | `session_delivery_status` | 置 `downloading` 表示产物正在落盘，点阵会平滑推进到全亮 |
+
+- 最终结果用**缩进**的多行 JSON 输出，靠"单行 vs 多行"与进度事件区分；
+- 给终端看的人类可读日志写到 **stderr**，不要混进 stdout；
+- **不要伪造百分比**。排队态与生成中一律 `task_progress: null`，否则界面会出现
+  "排队中 0%" 这类假值。
+
+参考实现见
+[`plugins/image-generator/skills/image-generator/scripts/generate_image.py`](../plugins/image-generator/skills/image-generator/scripts/generate_image.py)
+的 `normalize_task_state()` 与 `main()`。
+
 ## 7. 添加市场条目
 
 在 `.agents/plugins/marketplace.json` 的 `plugins` 数组末尾追加：
