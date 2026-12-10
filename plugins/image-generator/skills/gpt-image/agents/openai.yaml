@@ -1,0 +1,4 @@
+interface:
+  display_name: "GPT Image"
+  short_description: "调用 ZZAI Sunburst 生成或编辑静态图，支持透明图、GIF 和 SVG，并将原文件发回会话。"
+  default_prompt: "Use $gpt-image to generate an image from my prompt and send the result into this conversation."

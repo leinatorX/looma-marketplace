@@ -1,0 +1,4 @@
+interface:
+  display_name: "Nano Banana"
+  short_description: "调用 ZZAI Nano Banana 标准版生成图片或使用参考图编辑，并将原文件发回会话。"
+  default_prompt: "使用 $nano-banana 生成或编辑一张图片，并把原图发到当前会话。"

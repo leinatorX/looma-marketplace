@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "plugins/image-generator/skills/image-generator/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "plugins/image-generator/scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     import generate_image as generator
     import zzai_client as zzai
@@ -24,14 +24,14 @@ SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L1 1"/></svg>'
 
 class PayloadTests(unittest.TestCase):
     def payload(self, *args):
-        return generator.build_payload(generator.parse_args(["--prompt", "红色星形", *args]))
+        return generator.build_payload(generator.parse_args(["gpt-image", "--prompt", "红色星形", *args]))
 
     def test_transparent_uses_top_level_fields(self):
         for output_format in ("png", "webp"):
             with self.subTest(output_format=output_format):
                 self.assertEqual(
                     self.payload("--output-format", output_format, "--background", "transparent", "--resolution", "1k"),
-                    {"model": zzai.MODEL, "prompt": "红色星形", "output_format": output_format,
+                    {"model": "zhenzhen-image-g-v2.6-sunburst", "prompt": "红色星形", "output_format": output_format,
                      "background": "transparent", "resolution": "1k", "n": 1},
                 )
 
@@ -65,7 +65,7 @@ class PayloadTests(unittest.TestCase):
             ("--mask-url", "https://example.test/mask.png"),
         ):
             with self.subTest(args=args), self.assertRaises(ValueError):
-                generator.run(generator.parse_args(["--prompt", "红色星形", *args]), client)
+                generator.run(generator.parse_args(["gpt-image", "--prompt", "红色星形", *args]), client)
         self.assertEqual(client.mock_calls, [])
 
 
@@ -84,7 +84,7 @@ class ClientTests(unittest.TestCase):
             reference = Path(directory) / "参考图.png"
             reference.write_bytes(PNG)
             args = generator.parse_args([
-                "--prompt", "编辑", "--image", "https://example.test/original.webp",
+                "gpt-image", "--prompt", "编辑", "--image", "https://example.test/original.webp",
                 "--image", str(reference), "--no-wait",
             ])
             result = generator.run(args, self.client)
@@ -152,7 +152,7 @@ class ClientTests(unittest.TestCase):
             response.read.return_value = PNG
             with patch.object(zzai.urllib.request, "urlopen") as download:
                 download.return_value.__enter__.return_value = response
-                args = generator.parse_args(["--prompt", "夜色海报", "--size", "3:4", "--output-dir", directory])
+                args = generator.parse_args(["gpt-image", "--prompt", "夜色海报", "--size", "3:4", "--output-dir", directory])
                 final = generator.run(args, self.client, on_progress=streamed.append)
         # 相同的 QUEUED 与重复的 35% 进度应被去重，只流式上报状态/进度跃迁与下载前 SUCCESS。
         self.assertEqual(
@@ -185,7 +185,7 @@ class ClientTests(unittest.TestCase):
             response.read.return_value = PNG
             with patch.object(zzai.urllib.request, "urlopen") as download:
                 download.return_value.__enter__.return_value = response
-                args = generator.parse_args(["--prompt", "山林剧照", "--size", "16:9", "--output-dir", directory])
+                args = generator.parse_args(["gpt-image", "--prompt", "山林剧照", "--size", "16:9", "--output-dir", directory])
                 final = generator.run(args, self.client, on_progress=streamed.append)
         # 排队态 0% 不透传；ZZAI 的 QUEUED + "10%" 归一为无假百分比的 IN_PROGRESS 并去重；下载前标为 downloading。
         self.assertEqual(
@@ -206,7 +206,7 @@ class ClientTests(unittest.TestCase):
         opener.open.side_effect = urllib.error.HTTPError(
             zzai.BASE_URL, 503, "Unavailable", {}, io.BytesIO(b'test-secret https://example.test/signed'),
         )
-        args = generator.parse_args(["--prompt", "星形", "--no-wait"])
+        args = generator.parse_args(["gpt-image", "--prompt", "星形", "--no-wait"])
         with self.assertRaisesRegex(RuntimeError, "提交未确认") as error:
             generator.run(args, self.client)
         opener.open.assert_called_once()
@@ -222,7 +222,7 @@ class DeliveryTests(unittest.TestCase):
                 client = Mock()
                 client.query.return_value = {"status": "SUCCESS", "result_url": url, "usage": {"amount": 0.1}}
                 client.download.return_value = raw
-                args = generator.parse_args(["--task-id", "task_download", "--output-dir", directory])
+                args = generator.parse_args(["gpt-image", "--task-id", "task_download", "--output-dir", directory])
                 report = generator.run(args, client)
                 client.submit.assert_not_called()
                 client.download.assert_called_once_with(url)
@@ -243,7 +243,7 @@ class DeliveryTests(unittest.TestCase):
     def test_pending_and_failed_tasks_do_not_download(self):
         client = Mock()
         client.redact.side_effect = str
-        args = generator.parse_args(["--task-id", "task_existing"])
+        args = generator.parse_args(["gpt-image", "--task-id", "task_existing"])
         for state, delivery in (("IN_PROGRESS", "waiting_task"), ("FAILURE", "not_applicable_failed")):
             client.query.return_value = {"status": state, "fail_reason": "上游拒绝" if state == "FAILURE" else None}
             report = generator.run(args, client)
@@ -255,7 +255,7 @@ class DeliveryTests(unittest.TestCase):
         client = Mock()
         client.redact.side_effect = str
         with tempfile.TemporaryDirectory() as directory:
-            args = generator.parse_args(["--task-id", "task_failed", "--output-format", "gif", "--output-dir", directory])
+            args = generator.parse_args(["gpt-image", "--task-id", "task_failed", "--output-format", "gif", "--output-dir", directory])
             for url, raw in ((None, b""), ("https://example.test/file", b"<html/>"), ("https://example.test/file", PNG)):
                 with self.subTest(raw=raw[:8]):
                     client.query.return_value = {"status": "SUCCESS", "result_url": url}
@@ -270,6 +270,132 @@ class DeliveryTests(unittest.TestCase):
         for markup in (b"<svg onload='run()'/>", b"<svg><script>run()</script></svg>", b"<!DOCTYPE svg><svg/>"):
             with self.subTest(markup=markup), self.assertRaises(ValueError):
                 zzai.detect_format(markup)
+
+
+class NanoBananaTests(unittest.TestCase):
+    def setUp(self):
+        self.client = zzai.ZzaiClient("test-secret", 30)
+        self.client.api_opener = Mock()
+
+    def submit_payload(self, *args):
+        self.client.api_opener.open.return_value = io.BytesIO(b'{"id":"task_nano","status":"queued"}')
+        report = generator.run(generator.parse_args([*args, "--no-wait"]), self.client)
+        payload = json.loads(self.client.api_opener.open.call_args.args[0].data)
+        self.assertEqual(report["model"], payload["model"])
+        return payload
+
+    def test_standard_request_uses_top_level_options_and_keeps_fourteen_references(self):
+        urls = [f"https://example.test/reference{index}.png" for index in range(14)]
+        references = [value for url in urls for value in ("--image", url)]
+        payload = self.submit_payload(
+            "nano-banana", "--prompt", "  合成海报  ", "--aspect-ratio", "1:8", "--resolution", "8k", *references,
+        )
+        self.assertEqual(payload, {
+            "model": "zhenzhen-image-nb-3", "prompt": "合成海报", "aspect_ratio": "1:8", "resolution": "8K", "images": urls,
+        })
+
+    def test_standard_text_to_image_preserves_provider_defaults(self):
+        self.assertEqual(self.submit_payload("nano-banana", "--prompt", "咖啡海报"), {
+            "model": "zhenzhen-image-nb-3", "prompt": "咖啡海报",
+        })
+
+    def test_layer_request_keeps_options_in_metadata_and_allows_no_prompt(self):
+        url = "https://example.test/poster.png"
+        payload = self.submit_payload(
+            "nano-banana-layers", "--image", url, "--layer", "背景", "--layer", "人物", "--layer", "标题",
+            "--num-layers", "3", "--resolution", "4k", "--aspect-ratio", "auto", "--seed", "0",
+        )
+        self.assertEqual(payload, {
+            "model": "zhenzhen-image-nb-3-layer-decomposition", "images": [url], "seed": 0,
+            "metadata": {"layers": ["背景", "人物", "标题"], "num_layers": 3, "resolution": "4K", "aspect_ratio": "auto"},
+        })
+
+    def test_nano_validation_does_not_contact_provider(self):
+        url = "https://example.test/poster.png"
+        for args in (
+            ["nano-banana", "--prompt", "   "],
+            ["nano-banana", "--prompt", "很" * 10001],
+            ["nano-banana", "--prompt", "封面", "--image", "http://example.test/poster.png"],
+            ["nano-banana", "--prompt", "封面", *(["--image", url] * 15)],
+            ["nano-banana-layers"],
+            ["nano-banana-layers", "--image", url, "--image", url],
+            ["nano-banana-layers", "--image", url, "--num-layers", "4", "--layer", "背景", "--layer", "人物", "--layer", "标题"],
+        ):
+            with self.subTest(skill=args[0], options=args[1::2]), self.assertRaises(ValueError):
+                generator.run(generator.parse_args(args), self.client)
+        self.client.api_opener.open.assert_not_called()
+
+    def test_nano_queue_is_not_reclassified_as_gpt_execution(self):
+        self.client.api_opener.open.return_value = io.BytesIO(b'{"data":{"status":"QUEUED","progress":"10%"}}')
+        args = generator.parse_args(["nano-banana", "--task-id", "task_nano"])
+        report = generator.run(args, self.client)
+        self.assertEqual(report["task_status"], "QUEUED")
+        self.assertEqual(self.client.api_opener.open.call_args.args[0].get_method(), "GET")
+
+    def test_standard_delivers_only_one_original_with_actual_suffix(self):
+        client = Mock()
+        urls = ["https://example.test/first", "https://example.test/second"]
+        client.query.return_value = {"status": "SUCCESS", "data": {"content": {"image_urls": urls}}}
+        client.download.return_value = b"\xff\xd8\xffjpeg"
+        with tempfile.TemporaryDirectory() as directory:
+            args = generator.parse_args(["nano-banana", "--task-id", "task_one", "--output-dir", directory])
+            report = generator.run(args, client)
+            self.assertEqual([Path(path).suffix for path in report["image_paths"]], [".jpg"])
+        client.download.assert_called_once_with(urls[0])
+
+    def test_layer_delivery_keeps_all_six_slots_even_when_links_repeat(self):
+        client = Mock()
+        urls = [f"https://example.test/layer{index}?token=hidden" for index in range(5)]
+        urls.append(urls[-1])
+        raw_layers = [PNG + bytes([index]) for index in range(6)]
+        client.query.return_value = {"status": "SUCCESS", "data": {"content": {"image_urls": urls}}}
+        client.download.side_effect = raw_layers
+        with tempfile.TemporaryDirectory() as directory:
+            args = generator.parse_args(["nano-banana-layers", "--task-id", "task_six", "--output-dir", directory])
+            report = generator.run(args, client)
+            paths = [Path(path) for path in report["absolute_image_paths"]]
+            self.assertEqual([path.read_bytes() for path in paths], raw_layers)
+            self.assertEqual([path.name.split("-")[2] for path in paths], [str(index) for index in range(1, 7)])
+            self.assertEqual([path.suffix for path in paths], [".png"] * 6)
+        self.assertEqual([call.args[0] for call in client.download.call_args_list], urls)
+        self.assertNotIn("token=hidden", json.dumps(report))
+        self.assertEqual(report["download_errors"], [])
+
+    def test_layer_delivery_fills_from_zindex_and_reports_original_failed_indexes(self):
+        background = "https://example.test/background"
+        foreground = "https://example.test/foreground"
+        invalid = "https://example.test/invalid"
+        client = Mock()
+        client.redact.side_effect = str
+        client.submit.return_value = "task_partial"
+        client.wait.return_value = {"status": "SUCCESS", "result_url": foreground, "data": {"content": {
+            "image_url": background, "image_urls": [None, None, invalid],
+            "layers": [{"zindex": 4, "url": foreground}, {"zindex": 0, "url": background}],
+        }}}
+        client.download.side_effect = [PNG, GIF, PNG]
+        with tempfile.TemporaryDirectory() as directory:
+            args = generator.parse_args([
+                "nano-banana-layers", "--image", background, "--num-layers", "6", "--output-dir", directory,
+            ])
+            report = generator.run(args, client)
+            self.assertEqual([Path(path).name.split("-")[2] for path in report["image_paths"]], ["1", "5"])
+        self.assertEqual([error["index"] for error in report["download_errors"]], [2, 3, 4, 6])
+        self.assertIn("实际返回 gif", report["download_errors"][1]["error"])
+        self.assertEqual(report["session_delivery_status"], "pending_agent_send")
+        client.wait.assert_called_once_with("task_partial", 3)
+
+    def test_oversize_results_stay_on_disk_but_out_of_attachment_paths(self):
+        client = Mock()
+        client.query.return_value = {"status": "SUCCESS", "result_url": "https://example.test/big"}
+        client.download.return_value = PNG + b"kept-original"
+        with tempfile.TemporaryDirectory() as directory, patch.object(zzai, "MAX_SESSION_IMAGE_BYTES", len(PNG)):
+            args = generator.parse_args(["nano-banana", "--task-id", "task_big", "--output-dir", directory])
+            report = generator.run(args, client)
+            self.assertEqual(report["session_delivery_status"], "local_only")
+            self.assertEqual(report["absolute_image_paths"], [])
+            self.assertEqual(report["image_paths"], [])
+            self.assertEqual(report["download_errors"], [])
+            self.assertEqual(Path(report["local_only_images"][0]["path"]).read_bytes(), client.download.return_value)
 
 
 if __name__ == "__main__":

@@ -30,4 +30,4 @@
 
 ## 会话交付契约
 
-脚本只从成功任务下载，按文件内容识别 PNG、JPEG、WebP、GIF 或 SVG，保留原始字节和正确后缀。输出 `task_id`、`task_status`、`absolute_image_paths`、`image_paths`、`download_errors` 及 `session_delivery_*`，供 Looma 导入。轮询时不输出 API Key 或结果直链；下载失败与生成失败分别报告。
+脚本只从成功任务下载，按文件内容识别 PNG、JPEG、WebP、GIF 或 SVG，保留原始字节和正确后缀。输出 `task_id`、`task_status`、`absolute_image_paths`、`image_paths`、`download_errors` 及 `session_delivery_*`，供 Looma 导入。超过会话附件上限的原文件写入 `local_only_images`，不尝试挂载。轮询时不输出 API Key 或结果直链；下载失败与生成失败分别报告。

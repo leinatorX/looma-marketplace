@@ -223,7 +223,7 @@ Looma 会实时读取技能脚本的 **stdout**，把其中符合约定的**单�
   "排队中 0%" 这类假值。
 
 参考实现见
-[`plugins/image-generator/skills/image-generator/scripts/generate_image.py`](../plugins/image-generator/skills/image-generator/scripts/generate_image.py)
+[`plugins/image-generator/scripts/generate_image.py`](../plugins/image-generator/scripts/generate_image.py)
 的 `normalize_task_state()` 与 `main()`。
 
 ## 7. 添加市场条目

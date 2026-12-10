@@ -1,0 +1,4 @@
+interface:
+  display_name: "Nano Banana Layers"
+  short_description: "调用 ZZAI 将一张图片拆成对齐的独立 PNG 图层，并按顺序交付原件。"
+  default_prompt: "使用 $nano-banana-layers 将我提供的图片拆成独立 PNG 图层，从背景到最上层依次交付。"

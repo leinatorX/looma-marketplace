@@ -1,7 +1,7 @@
 {
   "name": "image-generator",
-  "version": "2.0.3",
-  "description": "Looma 图片生成技能：通过 ZZAI Sunburst 生成和编辑静态图片，支持透明背景、GIF 动图和 SVG 矢量图，并将原文件发送到当前会话。",
+  "version": "3.0.0",
+  "description": "Looma 图片生成插件：通过 ZZAI 的 GPT Image 和 Nano Banana 生成、编辑图片，或将已有图片拆成 PNG 图层，并交付原文件。",
   "author": {
     "name": "leinatorX",
     "url": "https://github.com/leinatorX"
@@ -12,14 +12,16 @@
   "keywords": [
     "image",
     "generator",
-    "zhenzhen-image-g-v2.6-sunburst",
+    "gpt-image",
+    "nano-banana",
+    "image-layers",
     "design",
     "looma"
   ],
   "skills": "./skills/",
   "interface": {
     "displayName": "图片生成器",
-    "shortDescription": "生成静态图、透明图、GIF 或 SVG 并发送到当前会话。",
+    "shortDescription": "生成和编辑图片、透明图、GIF、SVG，或将已有图片拆为 PNG 图层。",
     "developerName": "leinatorX",
     "category": "Creativity",
     "brandColor": "#8B5CF6",

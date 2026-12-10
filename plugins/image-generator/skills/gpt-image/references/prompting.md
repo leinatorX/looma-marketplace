@@ -1,6 +1,6 @@
 # Sunburst 2.6 图像提示词指南
 
-适用于 Looma `image-generator` 调用的 ZZAI `zhenzhen-image-g-v2.6-sunburst`。写法参考 [OpenAI GPT-Image-2.6 图像提示指南](https://developers.openai.com/api/docs/guides/image-prompting?model=gpt-image-2.6)；模型标识、请求字段和尺寸限制以 [ZZAI 模型文档](https://api.seedance.nz/models/zhenzhen-image-g-v2.6-sunburst) 与本插件的 [API 速查](api.md) 为准，不照搬 OpenAI 请求示例。
+适用于 Looma `gpt-image` 调用的 ZZAI `zhenzhen-image-g-v2.6-sunburst`。写法参考 [OpenAI GPT-Image-2.6 图像提示指南](https://developers.openai.com/api/docs/guides/image-prompting?model=gpt-image-2.6)；模型标识、请求字段和尺寸限制以 [ZZAI 模型文档](https://api.seedance.nz/models/zhenzhen-image-g-v2.6-sunburst) 与本插件的 [API 速查](api.md) 为准，不照搬 OpenAI 请求示例。
 
 ## 文生图：说清想看到什么
 

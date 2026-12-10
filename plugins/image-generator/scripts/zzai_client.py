@@ -15,7 +15,6 @@ from pathlib import Path
 
 BASE_URL = "https://api.seedance.nz"
 GENERATION_PATH = "/v1/image/generations"
-MODEL = "zhenzhen-image-g-v2.6-sunburst"
 USER_AGENT = "Looma-ImageGenerator/2.0"
 REFERENCE_TYPES = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
@@ -23,6 +22,8 @@ REFERENCE_TYPES = {
 OUTPUT_SUFFIXES = {"png": ".png", "jpeg": ".jpg", "webp": ".webp", "gif": ".gif", "svg": ".svg"}
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+# Looma 会话附件的上限低于下载上限；超限原件仍保存到磁盘。
+MAX_SESSION_IMAGE_BYTES = 20 * 1024 * 1024
 PENDING_STATUSES = {"QUEUED", "NOT_START", "SUBMITTED", "IN_PROGRESS"}
 
 
@@ -36,16 +37,19 @@ def is_web_url(value, schemes=("http", "https")):
         return False
 
 
-def reference_sources(values):
-    if len(values) > 16:
-        raise ValueError("参考图最多 16 张")
+def reference_sources(values, *, max_references=16, schemes=("http", "https")):
+    if len(values) > max_references:
+        raise ValueError(f"参考图最多 {max_references} 张")
     sources = []
     for value in values:
-        if is_web_url(value):
+        if is_web_url(value, schemes):
             sources.append(value)
             continue
         if value.lower().startswith("data:"):
-            raise ValueError("参考图请使用公网 HTTP(S) 直链或本地文件，不接受 Base64 Data URL")
+            raise ValueError("参考图不接受 Base64 Data URL")
+        if value.lower().startswith(("http:", "https:")):
+            protocol = "HTTPS" if schemes == ("https",) else "HTTP(S)"
+            raise ValueError(f"参考图直链必须是有效的公网 {protocol} URL")
         path = Path(value).expanduser()
         mime_type = REFERENCE_TYPES.get(path.suffix.lower())
         if not path.is_file() or not mime_type:
@@ -168,16 +172,47 @@ class ZzaiClient:
         return content
 
 
-def result_urls(task):
+def result_content(task):
     nested = task.get("data")
     content = nested.get("content") if isinstance(nested, dict) else None
-    content = content if isinstance(content, dict) else {}
+    if not isinstance(content, dict):
+        content = task.get("content")
+    return content if isinstance(content, dict) else {}
+
+
+def result_urls(task, limit=4):
+    content = result_content(task)
     candidates = content.get("image_urls")
-    candidates = candidates[:4] if isinstance(candidates, list) else []
+    candidates = candidates[:limit] if isinstance(candidates, list) else []
     return list(dict.fromkeys(
         url for url in [*candidates, task.get("result_url"), content.get("image_url")]
         if is_web_url(url, ("https",))
-    ))[:4]
+    ))[:limit]
+
+
+def layer_result_urls(task, expected_count=None):
+    content = result_content(task)
+    ordered = content.get("image_urls")
+    urls = list(ordered[:6]) if isinstance(ordered, list) else []
+    layers = content.get("layers")
+    if isinstance(layers, list):
+        # 保留图层索引和缺口，不能按有效 URL 压缩列表或对相同链接去重。
+        for layer in layers:
+            if not isinstance(layer, dict):
+                continue
+            index = layer.get("zindex")
+            url = layer.get("url")
+            if type(index) is not int or not 0 <= index < 6 or not is_web_url(url, ("https",)):
+                continue
+            if index >= len(urls):
+                urls.extend([None] * (index + 1 - len(urls)))
+            if not is_web_url(urls[index], ("https",)):
+                urls[index] = url
+    count = max(expected_count or 3, len(urls))
+    urls.extend([None] * (count - len(urls)))
+    if not is_web_url(urls[0], ("https",)):
+        urls[0] = content.get("image_url")
+    return urls
 
 
 def detect_format(content):
@@ -206,14 +241,15 @@ def detect_format(content):
     return "svg"
 
 
-def save_results(client, task_id, task, output_dir, expected_format=None):
-    paths, errors = [], []
-    urls = result_urls(task)
+def save_results(client, task_id, urls, output_dir, expected_format=None):
+    paths, errors, local_only_images = [], [], []
     if not urls:
-        return paths, [{"error": "成功响应未提供可下载的结果直链"}]
+        return paths, [{"error": "成功响应未提供可下载的结果直链"}], local_only_images
     output_dir.mkdir(parents=True, exist_ok=True)
     for index, url in enumerate(urls, start=1):
         try:
+            if not is_web_url(url, ("https",)):
+                raise ValueError("缺少有效的结果直链")
             content = client.download(url)
             actual_format = detect_format(content)
             if expected_format and expected_format != actual_format:
@@ -224,7 +260,11 @@ def save_results(client, task_id, task, output_dir, expected_format=None):
                 delete=False,
             ) as output:
                 output.write(content)
-            paths.append(str(Path(output.name).resolve()))
+            path = str(Path(output.name).resolve())
+            if len(content) > MAX_SESSION_IMAGE_BYTES:
+                local_only_images.append({"index": index, "path": path, "reason": "原文件超过会话附件上限 20 MiB"})
+            else:
+                paths.append(path)
         except (OSError, ValueError, http.client.HTTPException) as exc:
             errors.append({"index": index, "error": client.redact(exc)})
-    return paths, errors
+    return paths, errors, local_only_images
