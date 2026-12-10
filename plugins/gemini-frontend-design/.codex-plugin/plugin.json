@@ -1,0 +1,35 @@
+{
+  "name": "gemini-frontend-design",
+  "version": "1.0.0",
+  "description": "Google Gemini 官方前端视觉设计技能：为网站与 Web 应用确立明确的视觉方向，覆盖首屏构图、字体层级、配色、定制图像与动效，并要求交付前做整页视觉复核。",
+  "author": {
+    "name": "Google Gemini",
+    "url": "https://github.com/google-gemini"
+  },
+  "homepage": "https://github.com/google-gemini/demolab/tree/main/skills/gemini-frontend-design",
+  "repository": "https://github.com/google-gemini/demolab",
+  "license": "Apache-2.0",
+  "keywords": [
+    "gemini",
+    "frontend",
+    "design",
+    "web-design",
+    "ui",
+    "typography",
+    "motion",
+    "hero",
+    "looma"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Gemini Frontend Design · 前端视觉设计",
+    "shortDescription": "为网页界面确立视觉方向：首屏构图、字体层级、配色、图像与动效。",
+    "developerName": "Google Gemini",
+    "category": "Developer Tools",
+    "brandColor": "#4285F4",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "websiteURL": "https://github.com/google-gemini/demolab/tree/main/skills/gemini-frontend-design",
+    "supportURL": "https://github.com/google-gemini/demolab/issues"
+  }
+}
