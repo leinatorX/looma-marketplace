@@ -1,6 +1,6 @@
 {
   "name": "image-generator",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Looma 图片生成插件：通过 ZZAI 的 GPT Image 和 Nano Banana 生成、编辑图片，或将已有图片拆成 PNG 图层，并交付原文件。",
   "author": {
     "name": "leinatorX",

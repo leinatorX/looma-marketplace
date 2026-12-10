@@ -10,6 +10,8 @@ description: 当用户明确指定本插件的 Nano Banana，或指定 ZZAI Nano
 - **文生图与编辑**：`--prompt` 必填，最多 10000 字符。编辑时用 `--image` 按顺序传入最多 14 张参考图，在提示词中明确每张图的用途和要保留的元素。只传公开 HTTPS 直链或有权上传的本地 PNG、JPEG、WebP；不使用 Data URL。
 - **比例与分辨率**：按需指定 `--aspect-ratio`（如 `1:1`、`16:9`、`9:16`）和 `--resolution 1K|2K|4K|8K`。不传未指定的选项，不传 GPT Image 的透明背景、指定输出格式、种子或负面提示词字段。
 
+**在 Looma 中必须用 `exec_command` 执行，并显式设置工具参数 `"tty": false`。** 不要用交互终端，也不要捕获、重定向或重新格式化 stdout；硬换行会破坏点阵读取的进度 JSON。若返回进程会话 ID，用 `write_stdin` 传同一个会话 ID 和空 `chars` 继续等待，不要重新提交。
+
 从本技能目录执行；在工作区使用时，将 `../../scripts/generate_image.py` 替换成插件共享脚本的绝对路径。按需选一条提交命令：
 
 ```text
