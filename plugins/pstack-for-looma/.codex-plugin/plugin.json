@@ -1,0 +1,22 @@
+{
+  "name": "pstack-for-looma",
+  "version": "0.1.0",
+  "description": "面向疑难排查、重构、评审与性能优化的循证工程流程。 Evidence-driven workflows for debugging, refactoring, review, and performance work.",
+  "author": {
+    "name": "Looma (adaptation); Lauren Tan (upstream)"
+  },
+  "homepage": "https://github.com/leinatorX/looma-marketplace/tree/main/plugins/pstack-for-looma",
+  "repository": "https://github.com/leinatorX/looma-marketplace",
+  "license": "MIT",
+  "keywords": ["pstack", "poteto-mode", "debugging", "review", "verification", "workflow"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "pstack for Looma",
+    "shortDescription": "先定位根因，再验证结果。 Find the cause, then prove the result.",
+    "developerName": "Looma",
+    "category": "Developer Tools",
+    "brandColor": "#475569",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  }
+}
